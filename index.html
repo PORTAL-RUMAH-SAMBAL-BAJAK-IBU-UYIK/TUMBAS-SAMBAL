@@ -382,7 +382,7 @@
 
                         <!-- Toggle Switch Ala Shopee -->
                         <label class="relative inline-flex items-center cursor-pointer">
-                            <input type="checkbox" id="toggle-store-status" class="sr-only peer" checked onchange="toggleStoreStatus()">
+                            <input type="checkbox" id="toggle-store-status" class="sr-only peer" checked onchange="toggleStoreStatus(this.checked)">
                             <div class="w-14 h-7 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:bg-emerald-600"></div>
                         </label>
                     </div>
@@ -600,6 +600,10 @@
         let currentUser = null;
         let isCloudReady = false;
         let activeTab = 'order';
+        let unsubscribeStoreConfig = null;
+        let unsubscribeOrdersList = null;
+        const LOCAL_SETTINGS_KEY = 'ibu_uyik_store_settings_v2';
+        const LOCAL_ORDERS_KEY = 'ibu_uyik_orders_v2';
 
         function createJarSvg(variantTitle, badgeText, accentColor, showBestSeller = true, transparentBg = false) {
             const uid = variantTitle.replace(/\s+/g, '') + (transparentBg ? '_tr' : '_bg');
@@ -736,17 +740,71 @@
         }
 
         function renderActiveView() {
+            renderStoreStatusBadges();
+            renderCustomerView();
             if (activeTab === 'bakul' && isBakulAuthenticated) {
                 renderBakulPortal();
-            } else {
-                renderCustomerView();
             }
         }
 
+        function loadLocalFallback() {
+            try {
+                const rawSettings = localStorage.getItem(LOCAL_SETTINGS_KEY);
+                if (rawSettings) {
+                    const parsed = JSON.parse(rawSettings);
+                    if (typeof parsed.isStoreOpen === 'boolean') {
+                        appState.isStoreOpen = parsed.isStoreOpen;
+                    }
+                    if (parsed.menuStatus && typeof parsed.menuStatus === 'object') {
+                        appState.menus.forEach(m => {
+                            if (typeof parsed.menuStatus[m.id] === 'boolean') {
+                                m.isOpenPO = parsed.menuStatus[m.id];
+                            }
+                        });
+                    }
+                }
+                const rawOrders = localStorage.getItem(LOCAL_ORDERS_KEY);
+                if (rawOrders) {
+                    const parsedOrders = JSON.parse(rawOrders);
+                    if (Array.isArray(parsedOrders)) {
+                        appState.orders = parsedOrders;
+                    }
+                }
+            } catch (e) {
+                console.warn("Gagal membaca fallback lokal:", e);
+            }
+        }
+
+        function saveLocalFallback() {
+            try {
+                const menuStatus = {};
+                appState.menus.forEach(m => {
+                    menuStatus[m.id] = Boolean(m.isOpenPO);
+                });
+                localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify({
+                    isStoreOpen: Boolean(appState.isStoreOpen),
+                    menuStatus: menuStatus,
+                    updatedAt: Date.now()
+                }));
+                localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(appState.orders));
+            } catch (e) {
+                console.warn("Gagal menyimpan fallback lokal:", e);
+            }
+        }
+
+        window.addEventListener('storage', (event) => {
+            if (event.key === LOCAL_SETTINGS_KEY || event.key === LOCAL_ORDERS_KEY) {
+                loadLocalFallback();
+                renderActiveView();
+            }
+        });
+
         async function initCloudSync() {
+            loadLocalFallback();
+            renderActiveView();
+
             if (!firebaseConfig || !firebaseConfig.projectId) {
                 updateSyncStatusIndicator('error', 'Konfigurasi server belum tersedia di lingkungan pratinjau ini.');
-                renderActiveView();
                 return;
             }
 
@@ -754,6 +812,17 @@
                 const app = initializeApp(firebaseConfig);
                 db = getFirestore(app);
                 auth = getAuth(app);
+
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    try {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } catch (tokenErr) {
+                        console.warn("Token kustom gagal, beralih ke login anonim:", tokenErr);
+                        await signInAnonymously(auth);
+                    }
+                } else {
+                    await signInAnonymously(auth);
+                }
 
                 onAuthStateChanged(auth, (user) => {
                     if (user) {
@@ -764,28 +833,21 @@
                         subscribeToOrders();
                     }
                 });
-
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    try {
-                        await signInWithCustomToken(auth, __initial_auth_token);
-                    } catch (tokenErr) {
-                        await signInAnonymously(auth);
-                    }
-                } else {
-                    await signInAnonymously(auth);
-                }
             } catch (error) {
                 console.error("Gagal menginisialisasi sinkronisasi cloud:", error);
-                updateSyncStatusIndicator('error', 'Gagal terhubung ke server: ' + (error.message || 'Cek koneksi internet'));
+                updateSyncStatusIndicator('error', 'Mode lokal aktif: ' + (error.message || 'Cek koneksi internet'));
                 renderActiveView();
             }
         }
 
         function subscribeToStoreSettings() {
             if (!db) return;
+            if (unsubscribeStoreConfig) {
+                unsubscribeStoreConfig();
+            }
             const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
 
-            onSnapshot(configRef, async (snapshot) => {
+            unsubscribeStoreConfig = onSnapshot(configRef, async (snapshot) => {
                 updateSyncStatusIndicator('connected');
                 if (snapshot.exists()) {
                     const data = snapshot.data();
@@ -797,6 +859,7 @@
                             }
                         });
                     }
+                    saveLocalFallback();
                     renderActiveView();
                 } else {
                     await saveStoreSettingsToCloud();
@@ -809,9 +872,12 @@
 
         function subscribeToOrders() {
             if (!db) return;
+            if (unsubscribeOrdersList) {
+                unsubscribeOrdersList();
+            }
             const ordersCol = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
 
-            onSnapshot(ordersCol, (snapshot) => {
+            unsubscribeOrdersList = onSnapshot(ordersCol, (snapshot) => {
                 const fetchedOrders = [];
                 snapshot.forEach(docSnap => {
                     const d = docSnap.data();
@@ -832,6 +898,7 @@
 
                 fetchedOrders.sort((a, b) => b.createdAtMs - a.createdAtMs);
                 appState.orders = fetchedOrders;
+                saveLocalFallback();
                 renderActiveView();
             }, (err) => {
                 console.error("Error listener pesanan:", err);
@@ -840,22 +907,30 @@
         }
 
         async function saveStoreSettingsToCloud() {
-            if (!db || !currentUser) return;
-            const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
-            const menuStatus = {};
-            appState.menus.forEach(m => {
-                menuStatus[m.id] = Boolean(m.isOpenPO);
-            });
-
+            saveLocalFallback();
+            if (!db) return false;
             try {
+                if (!currentUser && auth) {
+                    const cred = await signInAnonymously(auth);
+                    currentUser = cred.user;
+                }
+                const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
+                const menuStatus = {};
+                appState.menus.forEach(m => {
+                    menuStatus[m.id] = Boolean(m.isOpenPO);
+                });
+
                 await setDoc(configRef, {
                     isStoreOpen: Boolean(appState.isStoreOpen),
                     menuStatus: menuStatus,
                     updatedAt: Date.now()
                 }, { merge: true });
+                updateSyncStatusIndicator('connected');
+                return true;
             } catch (e) {
                 console.error("Gagal menyimpan pengaturan toko:", e);
-                showToast('Gagal menyimpan pengaturan ke server!', 'error');
+                showToast('Gagal menyinkronkan ke server: ' + (e.message || 'Periksa koneksi'), 'error');
+                return false;
             }
         }
 
@@ -1311,7 +1386,7 @@
                             </div>
                         </div>
                         <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                            <input type="checkbox" class="sr-only peer" ${menu.isOpenPO ? 'checked' : ''} onchange="toggleMenuPO('${menu.id}')">
+                            <input type="checkbox" class="sr-only peer" ${menu.isOpenPO ? 'checked' : ''} onchange="toggleMenuPO('${menu.id}', this.checked)">
                             <div class="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600"></div>
                         </label>
                     </div>
@@ -1422,20 +1497,33 @@
             if (window.lucide) lucide.createIcons();
         }
 
-        async function toggleStoreStatus() {
-            appState.isStoreOpen = document.getElementById('toggle-store-status').checked;
-            renderBakulPortal();
-            await saveStoreSettingsToCloud();
-            showToast(appState.isStoreOpen ? 'Toko DIBUKA! Pelanggan di mana saja dapat memesan.' : 'Toko DITUTUP! Form pemesanan otomatis dikunci.', appState.isStoreOpen ? 'success' : 'info');
+        async function toggleStoreStatus(checkedValue) {
+            const checkbox = document.getElementById('toggle-store-status');
+            appState.isStoreOpen = typeof checkedValue === 'boolean' ? checkedValue : checkbox.checked;
+            renderActiveView();
+            const synced = await saveStoreSettingsToCloud();
+            if (synced) {
+                showToast(
+                    appState.isStoreOpen
+                        ? 'Toko DIBUKA! Halaman Pesan Sambal otomatis terbuka di semua HP.'
+                        : 'Toko DITUTUP! Halaman Pesan Sambal otomatis terkunci di semua HP.',
+                    appState.isStoreOpen ? 'success' : 'info'
+                );
+            }
         }
 
-        async function toggleMenuPO(menuId) {
+        async function toggleMenuPO(menuId, checkedValue) {
             const menu = appState.menus.find(m => m.id === menuId);
             if (menu) {
-                menu.isOpenPO = !menu.isOpenPO;
-                renderBakulPortal();
-                await saveStoreSettingsToCloud();
-                showToast(`${menu.name} sekarang ${menu.isOpenPO ? 'DIBUKA' : 'DITUTUP'} untuk PO.`, 'info');
+                menu.isOpenPO = typeof checkedValue === 'boolean' ? checkedValue : !menu.isOpenPO;
+                renderActiveView();
+                const synced = await saveStoreSettingsToCloud();
+                if (synced) {
+                    showToast(
+                        `${menu.name} otomatis ${menu.isOpenPO ? 'DIBUKA' : 'DITUTUP'} di halaman Pesan Sambal.`,
+                        'info'
+                    );
+                }
             }
         }
 
