@@ -212,13 +212,16 @@
 
                     <!-- Kartu Daftar Pilihan Menu Sambal PO -->
                     <div class="bg-zinc-900 p-4 sm:p-5 rounded-2xl shadow-lg border border-amber-500/20">
-                        <div class="flex items-center justify-between mb-4 pb-3 border-b border-zinc-800">
+                        <div class="flex items-center justify-between mb-4 pb-3 border-b border-zinc-800 gap-2">
                             <div>
                                 <h2 class="text-base sm:text-lg font-extrabold text-amber-400 flex items-center gap-2">
                                     <i data-lucide="utensils" class="w-5 h-5 text-red-500"></i>
                                     Pilih Menu Sambal PO
                                 </h2>
-                                <p class="text-xs text-zinc-400 mt-0.5">Tentukan jumlah botol yang ingin Anda pesan</p>
+                                <p class="text-xs text-zinc-400 mt-0.5 flex items-center gap-1.5">
+                                    <span id="live-sync-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse inline-block"></span>
+                                    <span id="live-sync-text">Menghubungkan sinkronisasi otomatis...</span>
+                                </p>
                             </div>
                             <span class="text-[11px] sm:text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2.5 py-1 rounded-lg shrink-0">Kemasan Botol</span>
                         </div>
@@ -333,16 +336,22 @@
         <!-- ========================================== -->
         <section id="view-bakul" class="hidden fade-in space-y-5 sm:space-y-6">
             
-            <!-- Baris Atas: Kontrol Status Toko (Buka/Tutup ala Shopee) & Pengaturan PO -->
-            <div class="flex items-center justify-between bg-zinc-900/80 border border-amber-500/20 px-4 py-2.5 rounded-xl">
+            <!-- Baris Atas: Kontrol Status Toko (Buka/Tutup ala Shopee) & Bagikan Link -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-zinc-900/80 border border-amber-500/20 px-4 py-3 rounded-xl">
                 <div class="flex items-center gap-2 text-xs text-emerald-400 font-bold">
-                    <i data-lucide="shield-check" class="w-4 h-4"></i>
-                    <span>Sesi Portal Bakul Aktif</span>
+                    <i data-lucide="shield-check" class="w-4 h-4 shrink-0"></i>
+                    <span>Sesi Portal Bakul Aktif • Sinkronisasi Otomatis Seluruh Indonesia</span>
                 </div>
-                <button type="button" onclick="logoutBakul()" class="text-xs font-bold text-red-400 hover:text-amber-300 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-950/50 border border-red-800/50 transition cursor-pointer">
-                    <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
-                    <span>Kunci Portal</span>
-                </button>
+                <div class="flex items-center gap-2 self-end sm:self-auto">
+                    <button type="button" onclick="copyShareableOrderLink()" class="text-xs font-extrabold text-zinc-950 bg-amber-400 hover:bg-amber-300 flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer shadow-xs">
+                        <i data-lucide="link" class="w-3.5 h-3.5"></i>
+                        <span>Salin Link Pesan</span>
+                    </button>
+                    <button type="button" onclick="logoutBakul()" class="text-xs font-bold text-red-400 hover:text-amber-300 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-950/50 border border-red-800/50 transition cursor-pointer">
+                        <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+                        <span>Kunci Portal</span>
+                    </button>
+                </div>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6">
@@ -564,29 +573,34 @@
     <script type="module">
         // Import Firebase SDK untuk sinkronisasi pesanan real-time dari seluruh Indonesia
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         // =========================================================================
         // 1. DATA & STATE MANAGEMENT (CLOUD REAL-TIME)
         // =========================================================================
 
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'rumah-sambal-ibu-uyik';
+        const appId = (typeof __app_id !== 'undefined' && __app_id)
+            ? String(__app_id)
+            : 'default-app-id';
+
         let firebaseConfig = null;
         try {
             if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-                firebaseConfig = typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config;
+                firebaseConfig = typeof __firebase_config === 'string'
+                    ? JSON.parse(__firebase_config)
+                    : __firebase_config;
             }
         } catch (e) {
-            console.warn("Gagal mem-parsing konfigurasi Firebase:", e);
+            console.error("Gagal membaca konfigurasi Firebase:", e);
         }
 
         let db = null;
         let auth = null;
         let currentUser = null;
         let isCloudReady = false;
+        let activeTab = 'order';
 
-        // Visual Kemasan Toples 250ml Realistis Sesuai Katalog
         function createJarSvg(variantTitle, badgeText, accentColor, showBestSeller = true, transparentBg = false) {
             const uid = variantTitle.replace(/\s+/g, '') + (transparentBg ? '_tr' : '_bg');
             return `<svg viewBox="0 0 110 125" class="w-full h-full" xmlns="http://www.w3.org/2000/svg">
@@ -693,7 +707,6 @@
 
         let isBakulAuthenticated = false;
         const BAKUL_PASSWORD = 'Wengga67';
-        let activeTab = 'order';
 
         let currentCart = {
             cumi: 0,
@@ -702,10 +715,37 @@
             ayam: 0
         };
 
-        // Inisialisasi Firebase & Listener Real-time
+        function updateSyncStatusIndicator(status, customMessage = '') {
+            const dot = document.getElementById('live-sync-dot');
+            const text = document.getElementById('live-sync-text');
+            if (!dot || !text) return;
+
+            if (status === 'connected') {
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse inline-block shrink-0';
+                text.className = 'text-emerald-400 font-semibold';
+                text.textContent = customMessage || 'Terhubung Live • Menu PO otomatis mengikuti Portal Bakul';
+            } else if (status === 'error') {
+                dot.className = 'w-2 h-2 rounded-full bg-red-500 inline-block shrink-0';
+                text.className = 'text-red-400 font-semibold';
+                text.textContent = customMessage || 'Koneksi server terganggu, mencoba menghubungkan ulang...';
+            } else {
+                dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse inline-block shrink-0';
+                text.className = 'text-zinc-400';
+                text.textContent = customMessage || 'Menghubungkan sinkronisasi otomatis...';
+            }
+        }
+
+        function renderActiveView() {
+            if (activeTab === 'bakul' && isBakulAuthenticated) {
+                renderBakulPortal();
+            } else {
+                renderCustomerView();
+            }
+        }
+
         async function initCloudSync() {
-            if (!firebaseConfig) {
-                console.warn("Konfigurasi cloud tidak ditemukan, menjalankan mode in-memory.");
+            if (!firebaseConfig || !firebaseConfig.projectId) {
+                updateSyncStatusIndicator('error', 'Konfigurasi server belum tersedia di lingkungan pratinjau ini.');
                 renderActiveView();
                 return;
             }
@@ -715,116 +755,107 @@
                 db = getFirestore(app);
                 auth = getAuth(app);
 
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    const cred = await signInWithCustomToken(auth, __initial_auth_token);
-                    currentUser = cred.user;
-                } else {
-                    const cred = await signInAnonymously(auth);
-                    currentUser = cred.user;
-                }
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        currentUser = user;
+                        isCloudReady = true;
+                        updateSyncStatusIndicator('connected');
+                        subscribeToStoreSettings();
+                        subscribeToOrders();
+                    }
+                });
 
-                isCloudReady = true;
-                subscribeToStoreSettings();
-                subscribeToOrders();
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    try {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } catch (tokenErr) {
+                        await signInAnonymously(auth);
+                    }
+                } else {
+                    await signInAnonymously(auth);
+                }
             } catch (error) {
                 console.error("Gagal menginisialisasi sinkronisasi cloud:", error);
+                updateSyncStatusIndicator('error', 'Gagal terhubung ke server: ' + (error.message || 'Cek koneksi internet'));
                 renderActiveView();
             }
         }
 
-        // Listener Real-time untuk Pengaturan Toko & Menu PO
         function subscribeToStoreSettings() {
-            if (!db || !currentUser) return;
-            const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
+            if (!db) return;
+            const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
 
-            onSnapshot(settingsRef, (docSnap) => {
-                if (docSnap.exists()) {
-                    const data = docSnap.data();
-                    if (typeof data.isStoreOpen === 'boolean') {
-                        appState.isStoreOpen = data.isStoreOpen;
-                    }
-                    if (data.menuStatuses && typeof data.menuStatuses === 'object') {
+            onSnapshot(configRef, async (snapshot) => {
+                updateSyncStatusIndicator('connected');
+                if (snapshot.exists()) {
+                    const data = snapshot.data();
+                    appState.isStoreOpen = typeof data.isStoreOpen === 'boolean' ? data.isStoreOpen : true;
+                    if (data.menuStatus && typeof data.menuStatus === 'object') {
                         appState.menus.forEach(menu => {
-                            if (typeof data.menuStatuses[menu.id] === 'boolean') {
-                                menu.isOpenPO = data.menuStatuses[menu.id];
+                            if (typeof data.menuStatus[menu.id] === 'boolean') {
+                                menu.isOpenPO = data.menuStatus[menu.id];
                             }
                         });
                     }
+                    renderActiveView();
                 } else {
-                    saveStoreSettingsToCloud();
+                    await saveStoreSettingsToCloud();
                 }
-                renderActiveView();
             }, (err) => {
                 console.error("Error listener pengaturan toko:", err);
+                updateSyncStatusIndicator('error', 'Gagal menyinkronkan pengaturan toko');
             });
         }
 
-        // Listener Real-time untuk Daftar Pesanan Masuk dari Seluruh Indonesia
         function subscribeToOrders() {
-            if (!db || !currentUser) return;
+            if (!db) return;
             const ordersCol = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
 
             onSnapshot(ordersCol, (snapshot) => {
                 const fetchedOrders = [];
                 snapshot.forEach(docSnap => {
-                    const data = docSnap.data();
-                    let parsedItems = [];
-                    try {
-                        parsedItems = typeof data.itemsJson === 'string' ? JSON.parse(data.itemsJson) : (data.items || []);
-                    } catch (e) {
-                        parsedItems = [];
-                    }
+                    const d = docSnap.data();
                     fetchedOrders.push({
                         docId: docSnap.id,
-                        id: data.id || 'ORD-' + docSnap.id.slice(0, 5).toUpperCase(),
-                        createdAtMs: data.createdAtMs || 0,
-                        timestamp: data.timestamp || '-',
-                        customerName: data.customerName || 'Pelanggan',
-                        customerPhone: data.customerPhone || '-',
-                        paymentMethod: data.paymentMethod || 'Transfer BRI',
-                        items: parsedItems,
-                        totalQty: Number(data.totalQty) || 0,
-                        totalPrice: Number(data.totalPrice) || 0,
-                        isPaid: Boolean(data.isPaid)
+                        id: d.id || ('ORD-' + docSnap.id.slice(-5).toUpperCase()),
+                        timestamp: d.timestamp || '',
+                        createdAtMs: Number(d.createdAtMs) || 0,
+                        customerName: d.customerName || 'Tanpa Nama',
+                        customerPhone: d.customerPhone || '-',
+                        paymentMethod: d.paymentMethod || 'Transfer BRI',
+                        items: Array.isArray(d.items) ? d.items : [],
+                        totalQty: Number(d.totalQty) || 0,
+                        totalPrice: Number(d.totalPrice) || 0,
+                        isPaid: Boolean(d.isPaid)
                     });
                 });
 
-                // Urutkan terbaru di atas di memori
                 fetchedOrders.sort((a, b) => b.createdAtMs - a.createdAtMs);
                 appState.orders = fetchedOrders;
                 renderActiveView();
             }, (err) => {
                 console.error("Error listener pesanan:", err);
+                updateSyncStatusIndicator('error', 'Izin akses database belum siap, mencoba ulang...');
             });
         }
 
         async function saveStoreSettingsToCloud() {
             if (!db || !currentUser) return;
+            const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
+            const menuStatus = {};
+            appState.menus.forEach(m => {
+                menuStatus[m.id] = Boolean(m.isOpenPO);
+            });
+
             try {
-                const menuStatuses = {};
-                appState.menus.forEach(m => {
-                    menuStatuses[m.id] = m.isOpenPO;
-                });
-                const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'store_config', 'main');
-                await setDoc(settingsRef, {
-                    isStoreOpen: appState.isStoreOpen,
-                    menuStatuses: menuStatuses,
+                await setDoc(configRef, {
+                    isStoreOpen: Boolean(appState.isStoreOpen),
+                    menuStatus: menuStatus,
                     updatedAt: Date.now()
                 }, { merge: true });
             } catch (e) {
                 console.error("Gagal menyimpan pengaturan toko:", e);
-            }
-        }
-
-        function renderActiveView() {
-            renderStoreStatusBadges();
-            if (activeTab === 'order') {
-                renderCustomerView();
-            } else if (activeTab === 'bakul' && isBakulAuthenticated) {
-                renderBakulPortal();
-            }
-            if (window.lucide) {
-                lucide.createIcons();
+                showToast('Gagal menyimpan pengaturan ke server!', 'error');
             }
         }
 
@@ -961,6 +992,7 @@
             if (!appState.isStoreOpen) {
                 closedBanner.classList.remove('hidden');
                 orderWrapper.classList.add('hidden');
+                if (window.lucide) lucide.createIcons();
                 return;
             } else {
                 closedBanner.classList.add('hidden');
@@ -976,9 +1008,10 @@
                 menuListContainer.innerHTML = `
                     <div class="p-6 text-center bg-zinc-950 rounded-xl border border-zinc-800">
                         <p class="text-sm font-bold text-zinc-300">Belum ada varian sambal yang dibuka untuk PO saat ini.</p>
-                        <p class="text-xs text-zinc-500 mt-1">Silakan cek kembali nanti saat sesi PO berikutnya dibuka.</p>
+                        <p class="text-xs text-zinc-500 mt-1">Silakan cek kembali nanti saat sesi Pre-Order dibuka oleh Bakul.</p>
                     </div>
                 `;
+                updateOrderSummary();
                 return;
             }
 
@@ -1030,6 +1063,7 @@
             });
 
             updateOrderSummary();
+            if (window.lucide) lucide.createIcons();
         }
 
         function updateCartQty(menuId, delta) {
@@ -1100,7 +1134,21 @@
             document.body.removeChild(textArea);
         }
 
-        // Proses Submit Pesanan Pelanggan -> Otomatis Terkirim Real-Time ke Portal Bakul
+        function copyShareableOrderLink() {
+            const url = window.location.href;
+            const textArea = document.createElement("textarea");
+            textArea.value = url;
+            document.body.appendChild(textArea);
+            textArea.select();
+            try {
+                document.execCommand('copy');
+                showToast('Link pemesanan berhasil disalin! Bagikan ke pelanggan di seluruh Indonesia.', 'success');
+            } catch (err) {
+                showToast('Gagal menyalin link.', 'error');
+            }
+            document.body.removeChild(textArea);
+        }
+
         async function submitOrder(event) {
             event.preventDefault();
 
@@ -1144,41 +1192,33 @@
 
             const submitBtn = document.getElementById('btn-submit-order');
             submitBtn.disabled = true;
-            submitBtn.classList.add('opacity-70');
+            submitBtn.innerHTML = `<span>Mengirim Pesanan...</span>`;
 
-            const now = Date.now();
-            const orderCode = 'ORD-' + now.toString().slice(-5);
-            const timeFormatted = new Date(now).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
-
-            const newOrderPayload = {
-                id: orderCode,
-                createdAtMs: now,
-                timestamp: timeFormatted,
+            const newOrder = {
+                id: 'ORD-' + Date.now().toString().slice(-5),
+                timestamp: new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }),
+                createdAtMs: Date.now(),
                 customerName: nameInput,
                 customerPhone: phoneInput,
                 paymentMethod: paymentMethod,
-                itemsJson: JSON.stringify(orderedItems),
+                items: orderedItems,
                 totalQty: totalQty,
                 totalPrice: totalPrice,
                 isPaid: false
             };
 
             try {
-                if (db && currentUser) {
-                    const ordersCol = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
-                    await addDoc(ordersCol, newOrderPayload);
-                } else {
-                    appState.orders.unshift({
-                        ...newOrderPayload,
-                        docId: 'local-' + now,
-                        items: orderedItems
-                    });
+                if (!db) {
+                    throw new Error("Koneksi ke database server belum tersedia.");
+                }
+                if (!currentUser) {
+                    await signInAnonymously(auth);
                 }
 
-                showSuccessReceipt({
-                    ...newOrderPayload,
-                    items: orderedItems
-                });
+                const ordersCol = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
+                await addDoc(ordersCol, newOrder);
+
+                showSuccessReceipt(newOrder);
 
                 document.getElementById('order-form').reset();
                 currentCart = { cumi: 0, tongkol: 0, daging: 0, ayam: 0 };
@@ -1186,10 +1226,11 @@
                 renderCustomerView();
             } catch (error) {
                 console.error("Gagal mengirim pesanan:", error);
-                showToast('Terjadi kendala saat mengirim pesanan. Silakan coba lagi.', 'error');
+                showToast('Gagal mengirim pesanan ke server: ' + (error.message || 'Cek koneksi internet Anda.'), 'error');
             } finally {
                 submitBtn.disabled = false;
-                submitBtn.classList.remove('opacity-70');
+                submitBtn.innerHTML = `<i data-lucide="send" class="w-4 h-4"></i><span>Kirim Pesanan Sekarang</span>`;
+                if (window.lucide) lucide.createIcons();
             }
         }
 
@@ -1337,8 +1378,6 @@
                         ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-red-950 text-amber-300 border border-amber-500/30"><i data-lucide="landmark" class="w-3 h-3"></i> ${order.paymentMethod}</span>`
                         : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-700/40"><i data-lucide="banknote" class="w-3 h-3"></i> Cash</span>`;
 
-                    const targetId = order.docId || order.id;
-
                     const rowHTML = `
                         <tr class="hover:bg-zinc-800/50 transition ${order.isPaid ? 'bg-emerald-950/15' : ''}">
                             <td class="py-3.5 px-4 font-bold text-zinc-400 text-xs">${index + 1}</td>
@@ -1361,7 +1400,7 @@
                             <td class="py-3.5 px-4">
                                 <div class="flex flex-col items-start gap-1">
                                     ${paymentBadge}
-                                    <button onclick="toggleOrderPaid('${targetId}')" class="text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer transition ${order.isPaid ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-zinc-950 text-zinc-400 border-zinc-700 hover:border-emerald-500'}">
+                                    <button onclick="toggleOrderPaid('${order.docId}')" class="text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer transition ${order.isPaid ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-zinc-950 text-zinc-400 border-zinc-700 hover:border-emerald-500'}">
                                         ${order.isPaid ? '✓ Lunas' : 'Tandai Lunas'}
                                     </button>
                                 </div>
@@ -1370,7 +1409,7 @@
                                 ${formatRupiah(order.totalPrice)}
                             </td>
                             <td class="py-3.5 px-4 text-center">
-                                <button onclick="deleteSingleOrder('${targetId}')" title="Hapus Pesanan" class="p-2 text-zinc-500 hover:text-red-400 hover:bg-red-950/60 rounded-lg transition cursor-pointer">
+                                <button onclick="deleteSingleOrder('${order.docId}')" title="Hapus Pesanan" class="p-2 text-zinc-500 hover:text-red-400 hover:bg-red-950/60 rounded-lg transition cursor-pointer">
                                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                                 </button>
                             </td>
@@ -1387,7 +1426,7 @@
             appState.isStoreOpen = document.getElementById('toggle-store-status').checked;
             renderBakulPortal();
             await saveStoreSettingsToCloud();
-            showToast(appState.isStoreOpen ? 'Toko DIBUKA! Pelanggan dapat memesan.' : 'Toko DITUTUP! Form pemesanan dikunci.', appState.isStoreOpen ? 'success' : 'info');
+            showToast(appState.isStoreOpen ? 'Toko DIBUKA! Pelanggan di mana saja dapat memesan.' : 'Toko DITUTUP! Form pemesanan otomatis dikunci.', appState.isStoreOpen ? 'success' : 'info');
         }
 
         async function toggleMenuPO(menuId) {
@@ -1400,38 +1439,28 @@
             }
         }
 
-        async function toggleOrderPaid(targetId) {
-            const order = appState.orders.find(o => (o.docId || o.id) === targetId);
-            if (order) {
-                const nextStatus = !order.isPaid;
-                order.isPaid = nextStatus;
-                renderBakulPortal();
-
-                if (db && currentUser && order.docId && !order.docId.startsWith('local-')) {
-                    try {
-                        const orderDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'orders', order.docId);
-                        await updateDoc(orderDocRef, { isPaid: nextStatus });
-                    } catch (e) {
-                        console.error("Gagal update status lunas:", e);
-                    }
-                }
+        async function toggleOrderPaid(docId) {
+            const order = appState.orders.find(o => o.docId === docId);
+            if (!order || !db) return;
+            try {
+                const orderRef = doc(db, 'artifacts', appId, 'public', 'data', 'orders', docId);
+                await updateDoc(orderRef, { isPaid: !order.isPaid });
+            } catch (e) {
+                console.error("Gagal update status lunas:", e);
+                showToast('Gagal mengubah status pembayaran.', 'error');
             }
         }
 
-        async function deleteSingleOrder(targetId) {
-            const order = appState.orders.find(o => (o.docId || o.id) === targetId);
-            appState.orders = appState.orders.filter(o => (o.docId || o.id) !== targetId);
-            renderBakulPortal();
-
-            if (db && currentUser && order && order.docId && !order.docId.startsWith('local-')) {
-                try {
-                    const orderDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'orders', order.docId);
-                    await deleteDoc(orderDocRef);
-                } catch (e) {
-                    console.error("Gagal menghapus pesanan:", e);
-                }
+        async function deleteSingleOrder(docId) {
+            if (!db) return;
+            try {
+                const orderRef = doc(db, 'artifacts', appId, 'public', 'data', 'orders', docId);
+                await deleteDoc(orderRef);
+                showToast('Pesanan berhasil dihapus.', 'info');
+            } catch (e) {
+                console.error("Gagal menghapus pesanan:", e);
+                showToast('Gagal menghapus pesanan.', 'error');
             }
-            showToast('Pesanan berhasil dihapus.', 'info');
         }
 
         function openResetModal() {
@@ -1447,21 +1476,21 @@
         }
 
         async function confirmResetOrders() {
-            closeResetModal();
-            if (db && currentUser) {
-                try {
-                    const ordersCol = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
-                    const snap = await getDocs(ordersCol);
-                    const deletePromises = [];
-                    snap.forEach(d => deletePromises.push(deleteDoc(d.ref)));
-                    await Promise.all(deletePromises);
-                } catch (e) {
-                    console.error("Gagal mereset data pesanan:", e);
-                }
+            if (!db) return;
+            try {
+                const ordersCol = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
+                const snapshot = await getDocs(ordersCol);
+                const deletePromises = [];
+                snapshot.forEach(d => {
+                    deletePromises.push(deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'orders', d.id)));
+                });
+                await Promise.all(deletePromises);
+                closeResetModal();
+                showToast('Semua daftar pemesan telah dibersihkan.', 'success');
+            } catch (e) {
+                console.error("Gagal mereset data:", e);
+                showToast('Gagal menghapus semua data.', 'error');
             }
-            appState.orders = [];
-            renderBakulPortal();
-            showToast('Semua daftar pemesan telah dibersihkan.', 'success');
         }
 
         function formatWaNumber(phone) {
@@ -1550,7 +1579,7 @@
             }, 3000);
         }
 
-        // Ekspos fungsi ke window agar atribut HTML onclick / onsubmit / onchange selalu terhubung dengan modul ES
+        // Ekspos fungsi ke window agar bisa dipanggil oleh atribut inline HTML (onclick, onsubmit, onchange)
         window.switchTab = switchTab;
         window.openBakulLoginModal = openBakulLoginModal;
         window.closeBakulLoginModal = closeBakulLoginModal;
@@ -1560,6 +1589,7 @@
         window.updateCartQty = updateCartQty;
         window.toggleTransferPreview = toggleTransferPreview;
         window.copyAccountNumber = copyAccountNumber;
+        window.copyShareableOrderLink = copyShareableOrderLink;
         window.submitOrder = submitOrder;
         window.closeSuccessModal = closeSuccessModal;
         window.toggleStoreStatus = toggleStoreStatus;
@@ -1574,10 +1604,12 @@
         // =========================================================================
         // 5. INITIALIZE ON LOAD
         // =========================================================================
-        renderBannerJars();
-        renderCustomerView();
-        if (window.lucide) lucide.createIcons();
-        initCloudSync();
+        window.addEventListener('DOMContentLoaded', () => {
+            renderBannerJars();
+            renderCustomerView();
+            if (window.lucide) lucide.createIcons();
+            initCloudSync();
+        });
     </script>
 </body>
 </html>
