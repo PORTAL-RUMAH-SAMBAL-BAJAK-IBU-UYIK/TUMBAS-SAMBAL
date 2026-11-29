@@ -536,9 +536,15 @@
                 <!-- Detail struk di-render via JS -->
             </div>
 
-            <button type="button" onclick="closeSuccessModal()" class="w-full py-3 bg-gradient-to-r from-red-700 to-red-600 hover:from-red-600 hover:to-red-500 text-amber-300 border border-amber-400/40 font-extrabold rounded-xl text-sm transition cursor-pointer">
-                Tutup & Kembali
-            </button>
+            <div class="space-y-2.5 pt-1">
+                <a id="btn-send-wa-receipt" href="#" target="_blank" rel="noopener noreferrer" class="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 font-extrabold rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50">
+                    <i data-lucide="message-circle" class="w-4 h-4"></i>
+                    <span>Kirim Laporan ke WA Ibu Uyik</span>
+                </a>
+                <button type="button" onclick="closeSuccessModal()" class="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 font-bold rounded-xl text-xs transition cursor-pointer">
+                    Tutup & Kembali
+                </button>
+            </div>
         </div>
     </div>
 
@@ -763,12 +769,17 @@
                         });
                     }
                 }
-                const rawOrders = localStorage.getItem(LOCAL_ORDERS_KEY);
-                if (rawOrders) {
-                    const parsedOrders = JSON.parse(rawOrders);
-                    if (Array.isArray(parsedOrders)) {
-                        appState.orders = parsedOrders;
+                // Data pesanan hanya dimuat jika sudah login Portal Bakul
+                if (isBakulAuthenticated) {
+                    const rawOrders = localStorage.getItem(LOCAL_ORDERS_KEY);
+                    if (rawOrders) {
+                        const parsedOrders = JSON.parse(rawOrders);
+                        if (Array.isArray(parsedOrders)) {
+                            appState.orders = parsedOrders;
+                        }
                     }
+                } else {
+                    appState.orders = [];
                 }
             } catch (e) {
                 console.warn("Gagal membaca fallback lokal:", e);
@@ -786,7 +797,9 @@
                     menuStatus: menuStatus,
                     updatedAt: Date.now()
                 }));
-                localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(appState.orders));
+                if (isBakulAuthenticated) {
+                    localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(appState.orders));
+                }
             } catch (e) {
                 console.warn("Gagal menyimpan fallback lokal:", e);
             }
@@ -813,6 +826,20 @@
                 db = getFirestore(app);
                 auth = getAuth(app);
 
+                // Daftarkan listener status autentikasi TERLEBIH DAHULU sebelum proses sign-in
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        currentUser = user;
+                        isCloudReady = true;
+                        updateSyncStatusIndicator('connected');
+                        subscribeToStoreSettings();
+                        // Hanya berlangganan daftar pesanan jika Portal Bakul sudah dibuka dengan password
+                        if (isBakulAuthenticated) {
+                            subscribeToOrders();
+                        }
+                    }
+                });
+
                 if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
                     try {
                         await signInWithCustomToken(auth, __initial_auth_token);
@@ -823,16 +850,6 @@
                 } else {
                     await signInAnonymously(auth);
                 }
-
-                onAuthStateChanged(auth, (user) => {
-                    if (user) {
-                        currentUser = user;
-                        isCloudReady = true;
-                        updateSyncStatusIndicator('connected');
-                        subscribeToStoreSettings();
-                        subscribeToOrders();
-                    }
-                });
             } catch (error) {
                 console.error("Gagal menginisialisasi sinkronisasi cloud:", error);
                 updateSyncStatusIndicator('error', 'Mode lokal aktif: ' + (error.message || 'Cek koneksi internet'));
@@ -871,7 +888,8 @@
         }
 
         function subscribeToOrders() {
-            if (!db) return;
+            // Keamanan: Jangan muat daftar pesanan sebelum autentikasi Portal Bakul berhasil
+            if (!db || !isBakulAuthenticated) return;
             if (unsubscribeOrdersList) {
                 unsubscribeOrdersList();
             }
@@ -1010,6 +1028,9 @@
                 const tabIcon = document.getElementById('bakul-tab-icon');
                 if (tabIcon) tabIcon.setAttribute('data-lucide', 'store');
                 closeBakulLoginModal();
+                // Muat & berlangganan data pesanan dari seluruh Indonesia khusus di Portal Bakul
+                loadLocalFallback();
+                subscribeToOrders();
                 showToast('Selamat datang di Portal Bakul!', 'success');
                 switchTab('bakul');
             } else {
@@ -1020,6 +1041,12 @@
 
         function logoutBakul() {
             isBakulAuthenticated = false;
+            // Hentikan listener & bersihkan data pesanan dari memori saat Portal Bakul dikunci
+            if (unsubscribeOrdersList) {
+                unsubscribeOrdersList();
+                unsubscribeOrdersList = null;
+            }
+            appState.orders = [];
             const tabIcon = document.getElementById('bakul-tab-icon');
             if (tabIcon) tabIcon.setAttribute('data-lucide', 'lock');
             showToast('Portal Bakul dikunci kembali.', 'info');
@@ -1043,9 +1070,10 @@
             if (mobileContainer) mobileContainer.innerHTML = badgeHTML;
             if (desktopContainer) desktopContainer.innerHTML = badgeHTML;
 
+            // Badge jumlah pesanan hanya ditampilkan jika Portal Bakul sedang terbuka/terautentikasi
             const orderBadge = document.getElementById('order-count-badge');
             if (orderBadge) {
-                if (appState.orders.length > 0) {
+                if (isBakulAuthenticated && appState.orders.length > 0) {
                     orderBadge.textContent = appState.orders.length;
                     orderBadge.classList.remove('hidden');
                 } else {
@@ -1339,11 +1367,31 @@
                 </div>
             `;
 
+            // Susun pesan laporan otomatis ke WhatsApp Ibu Uyik (081250077740)
+            const waItemsText = order.items.map(i => `• ${i.name} x${i.qty} = ${formatRupiah(i.subtotal)}`).join('\n');
+            let waMessage = `Halo *Rumah Sambal Ibu Uyik*, saya ingin konfirmasi pesanan PO:\n\n`;
+            waMessage += `*ID Pesanan:* ${order.id}\n`;
+            waMessage += `*Nama Pemesan:* ${order.customerName}\n`;
+            waMessage += `*No. HP/WA:* ${order.customerPhone}\n`;
+            waMessage += `*Metode Bayar:* ${order.paymentMethod}\n\n`;
+            waMessage += `*Rincian Pesanan:*\n${waItemsText}\n\n`;
+            waMessage += `*Total (${order.totalQty} Botol): ${formatRupiah(order.totalPrice)}*\n`;
+            if (order.paymentMethod === 'Transfer BRI') {
+                waMessage += `_Saya akan segera mengirimkan bukti transfer ke rekening BRI 024201135198500._`;
+            }
+
+            const waBtn = document.getElementById('btn-send-wa-receipt');
+            if (waBtn) {
+                waBtn.href = `https://wa.me/6281250077740?text=${encodeURIComponent(waMessage)}`;
+            }
+
             document.getElementById('success-modal').classList.remove('hidden');
+            if (window.lucide) lucide.createIcons();
         }
 
         function closeSuccessModal() {
-            document.getElementById('success-modal').classList.add('hidden');
+            const modal = document.getElementById('success-modal');
+            if (modal) modal.classList.add('hidden');
         }
 
         // =========================================================================
@@ -1358,45 +1406,48 @@
             const statusText = document.getElementById('bakul-status-text');
             const statusSub = document.getElementById('bakul-status-sub');
 
-            toggleCheckbox.checked = appState.isStoreOpen;
+            if (toggleCheckbox) toggleCheckbox.checked = appState.isStoreOpen;
 
             if (appState.isStoreOpen) {
-                statusIcon.className = "w-10 h-10 rounded-full flex items-center justify-center bg-emerald-950 text-emerald-400 border border-emerald-700/50";
-                statusText.className = "font-extrabold text-sm text-emerald-400";
-                statusText.textContent = "TOKO BUKA";
-                statusSub.textContent = "Menerima pesanan PO";
+                if (statusIcon) statusIcon.className = "w-10 h-10 rounded-full flex items-center justify-center bg-emerald-950 text-emerald-400 border border-emerald-700/50";
+                if (statusText) {
+                    statusText.className = "font-extrabold text-sm text-emerald-400";
+                    statusText.textContent = "TOKO BUKA";
+                }
+                if (statusSub) statusSub.textContent = "Menerima pesanan PO";
             } else {
-                statusIcon.className = "w-10 h-10 rounded-full flex items-center justify-center bg-red-950 text-red-400 border border-red-700/50";
-                statusText.className = "font-extrabold text-sm text-red-400";
-                statusText.textContent = "TOKO TUTUP";
-                statusSub.textContent = "Pemesanan dikunci sementara";
+                if (statusIcon) statusIcon.className = "w-10 h-10 rounded-full flex items-center justify-center bg-red-950 text-red-400 border border-red-700/50";
+                if (statusText) {
+                    statusText.className = "font-extrabold text-sm text-red-400";
+                    statusText.textContent = "TOKO TUTUP";
+                }
+                if (statusSub) statusSub.textContent = "Pemesanan dikunci sementara";
             }
 
             const menuSettingsContainer = document.getElementById('bakul-menu-settings');
-            menuSettingsContainer.innerHTML = '';
-
-            appState.menus.forEach(menu => {
-                const settingCard = `
-                    <div class="p-3 rounded-xl border ${menu.isOpenPO ? 'border-amber-500/40 bg-red-950/25' : 'border-zinc-800 bg-zinc-950'} flex items-center justify-between gap-2 transition">
-                        <div class="flex items-center gap-2.5 min-w-0">
-                            <span class="text-xl shrink-0">${menu.icon}</span>
-                            <div class="truncate">
-                                <p class="text-xs font-extrabold text-zinc-100 truncate">${menu.name}</p>
-                                <p class="text-[11px] font-semibold text-amber-400">${formatRupiah(menu.price)}</p>
+            if (menuSettingsContainer) {
+                menuSettingsContainer.innerHTML = '';
+                appState.menus.forEach(menu => {
+                    const settingCard = `
+                        <div class="p-3 rounded-xl border ${menu.isOpenPO ? 'border-amber-500/40 bg-red-950/25' : 'border-zinc-800 bg-zinc-950'} flex items-center justify-between gap-2 transition">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <span class="text-xl shrink-0">${menu.icon}</span>
+                                <div class="truncate">
+                                    <p class="text-xs font-extrabold text-zinc-100 truncate">${menu.name}</p>
+                                    <p class="text-[11px] font-semibold text-amber-400">${formatRupiah(menu.price)}</p>
+                                </div>
                             </div>
+                            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input type="checkbox" class="sr-only peer" ${menu.isOpenPO ? 'checked' : ''} onchange="toggleMenuPO('${menu.id}', this.checked)">
+                                <div class="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600"></div>
+                            </label>
                         </div>
-                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                            <input type="checkbox" class="sr-only peer" ${menu.isOpenPO ? 'checked' : ''} onchange="toggleMenuPO('${menu.id}', this.checked)">
-                            <div class="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600"></div>
-                        </label>
-                    </div>
-                `;
-                menuSettingsContainer.insertAdjacentHTML('beforeend', settingCard);
-            });
+                    `;
+                    menuSettingsContainer.insertAdjacentHTML('beforeend', settingCard);
+                });
+            }
 
             const prodSummaryContainer = document.getElementById('bakul-production-summary');
-            prodSummaryContainer.innerHTML = '';
-
             const totalsByMenu = { cumi: 0, tongkol: 0, daging: 0, ayam: 0 };
             let grandTotalRevenue = 0;
 
@@ -1409,89 +1460,91 @@
                 });
             });
 
-            document.getElementById('bakul-total-revenue').textContent = formatRupiah(grandTotalRevenue);
+            const revEl = document.getElementById('bakul-total-revenue');
+            if (revEl) revEl.textContent = formatRupiah(grandTotalRevenue);
 
-            appState.menus.forEach(menu => {
-                const count = totalsByMenu[menu.id] || 0;
-                const summaryCard = `
-                    <div class="p-3.5 rounded-xl border border-zinc-800 bg-zinc-950 flex flex-col justify-between">
-                        <div class="flex items-center justify-between">
-                            <span class="text-lg">${menu.icon}</span>
-                            <span class="text-[10px] font-bold px-2 py-0.5 rounded-md ${menu.isOpenPO ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/40' : 'bg-zinc-800 text-zinc-400'}">
-                                ${menu.isOpenPO ? 'PO Buka' : 'PO Tutup'}
-                            </span>
-                        </div>
-                        <div class="mt-2">
-                            <p class="text-xs font-bold text-zinc-300 line-clamp-1">${menu.name.replace('Sambal Bajak ', '')}</p>
-                            <div class="flex items-baseline gap-1 mt-0.5">
-                                <span class="text-2xl font-extrabold text-amber-400">${count}</span>
-                                <span class="text-xs font-semibold text-zinc-400">Botol</span>
+            if (prodSummaryContainer) {
+                prodSummaryContainer.innerHTML = '';
+                appState.menus.forEach(menu => {
+                    const count = totalsByMenu[menu.id] || 0;
+                    const summaryCard = `
+                        <div class="p-3.5 rounded-xl border border-zinc-800 bg-zinc-950 flex flex-col justify-between">
+                            <div class="flex items-center justify-between">
+                                <span class="text-lg">${menu.icon}</span>
+                                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md ${menu.isOpenPO ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/40' : 'bg-zinc-800 text-zinc-400'}">
+                                    ${menu.isOpenPO ? 'PO Buka' : 'PO Tutup'}
+                                </span>
+                            </div>
+                            <div class="mt-2">
+                                <p class="text-xs font-bold text-zinc-300 line-clamp-1">${menu.name.replace('Sambal Bajak ', '')}</p>
+                                <div class="flex items-baseline gap-1 mt-0.5">
+                                    <span class="text-2xl font-extrabold text-amber-400">${count}</span>
+                                    <span class="text-xs font-semibold text-zinc-400">Botol</span>
+                                </div>
                             </div>
                         </div>
-                    </div>
-                `;
-                prodSummaryContainer.insertAdjacentHTML('beforeend', summaryCard);
-            });
+                    `;
+                    prodSummaryContainer.insertAdjacentHTML('beforeend', summaryCard);
+                });
+            }
 
             const tbody = document.getElementById('bakul-orders-table-body');
             const emptyState = document.getElementById('bakul-empty-orders');
-            tbody.innerHTML = '';
+            if (tbody) {
+                tbody.innerHTML = '';
+                if (appState.orders.length === 0) {
+                    if (emptyState) emptyState.classList.remove('hidden');
+                } else {
+                    if (emptyState) emptyState.classList.add('hidden');
+                    appState.orders.forEach((order, index) => {
+                        const itemsBadges = order.items.map(i =>
+                            `<span class="inline-block bg-zinc-950 border border-amber-500/30 text-zinc-200 text-xs font-semibold px-2 py-0.5 rounded-md mr-1 mb-1">
+                                ${i.name.replace('Sambal Bajak ', '')}: <strong class="text-amber-400">${i.qty}</strong>
+                            </span>`
+                        ).join('');
 
-            if (appState.orders.length === 0) {
-                emptyState.classList.remove('hidden');
-            } else {
-                emptyState.classList.add('hidden');
+                        const paymentBadge = order.paymentMethod !== 'Cash'
+                            ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-red-950 text-amber-300 border border-amber-500/30"><i data-lucide="landmark" class="w-3 h-3"></i> ${order.paymentMethod}</span>`
+                            : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-700/40"><i data-lucide="banknote" class="w-3 h-3"></i> Cash</span>`;
 
-                appState.orders.forEach((order, index) => {
-                    const itemsBadges = order.items.map(i => 
-                        `<span class="inline-block bg-zinc-950 border border-amber-500/30 text-zinc-200 text-xs font-semibold px-2 py-0.5 rounded-md mr-1 mb-1">
-                            ${i.name.replace('Sambal Bajak ', '')}: <strong class="text-amber-400">${i.qty}</strong>
-                        </span>`
-                    ).join('');
-
-                    const paymentBadge = order.paymentMethod !== 'Cash'
-                        ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-red-950 text-amber-300 border border-amber-500/30"><i data-lucide="landmark" class="w-3 h-3"></i> ${order.paymentMethod}</span>`
-                        : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-700/40"><i data-lucide="banknote" class="w-3 h-3"></i> Cash</span>`;
-
-                    const rowHTML = `
-                        <tr class="hover:bg-zinc-800/50 transition ${order.isPaid ? 'bg-emerald-950/15' : ''}">
-                            <td class="py-3.5 px-4 font-bold text-zinc-400 text-xs">${index + 1}</td>
-                            <td class="py-3.5 px-4">
-                                <div class="font-extrabold text-zinc-100">${order.customerName}</div>
-                                <div class="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
-                                    <i data-lucide="phone" class="w-3 h-3 text-emerald-400"></i>
-                                    <a href="https://wa.me/${formatWaNumber(order.customerPhone)}" target="_blank" class="hover:underline text-emerald-400 font-medium">${order.customerPhone}</a>
-                                </div>
-                                <div class="text-[10px] text-zinc-500 mt-0.5">${order.timestamp}</div>
-                            </td>
-                            <td class="py-3.5 px-4 max-w-xs">
-                                ${itemsBadges}
-                            </td>
-                            <td class="py-3.5 px-4 text-center">
-                                <span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-red-950 text-amber-300 border border-amber-500/30 font-extrabold text-xs">
-                                    ${order.totalQty}
-                                </span>
-                            </td>
-                            <td class="py-3.5 px-4">
-                                <div class="flex flex-col items-start gap-1">
-                                    ${paymentBadge}
-                                    <button onclick="toggleOrderPaid('${order.docId}')" class="text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer transition ${order.isPaid ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-zinc-950 text-zinc-400 border-zinc-700 hover:border-emerald-500'}">
-                                        ${order.isPaid ? '✓ Lunas' : 'Tandai Lunas'}
+                        const rowHTML = `
+                            <tr class="hover:bg-zinc-800/50 transition ${order.isPaid ? 'bg-emerald-950/15' : ''}">
+                                <td class="py-3.5 px-4 font-bold text-zinc-400 text-xs">${index + 1}</td>
+                                <td class="py-3.5 px-4">
+                                    <div class="font-extrabold text-zinc-100">${order.customerName}</div>
+                                    <div class="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
+                                        <i data-lucide="phone" class="w-3 h-3 text-emerald-400"></i>
+                                        <a href="https://wa.me/${formatWaNumber(order.customerPhone)}" target="_blank" class="hover:underline text-emerald-400 font-medium">${order.customerPhone}</a>
+                                    </div>
+                                    <div class="text-[10px] text-zinc-500 mt-0.5">${order.timestamp}</div>
+                                </td>
+                                <td class="py-3.5 px-4 max-w-xs">${itemsBadges}</td>
+                                <td class="py-3.5 px-4 text-center">
+                                    <span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-red-950 text-amber-300 border border-amber-500/30 font-extrabold text-xs">
+                                        ${order.totalQty}
+                                    </span>
+                                </td>
+                                <td class="py-3.5 px-4">
+                                    <div class="flex flex-col items-start gap-1">
+                                        ${paymentBadge}
+                                        <button onclick="toggleOrderPaid('${order.docId}')" class="text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer transition ${order.isPaid ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-zinc-950 text-zinc-400 border-zinc-700 hover:border-emerald-500'}">
+                                            ${order.isPaid ? '✓ Lunas' : 'Tandai Lunas'}
+                                        </button>
+                                    </div>
+                                </td>
+                                <td class="py-3.5 px-4 text-right font-extrabold text-amber-400">
+                                    ${formatRupiah(order.totalPrice)}
+                                </td>
+                                <td class="py-3.5 px-4 text-center">
+                                    <button onclick="deleteSingleOrder('${order.docId}')" title="Hapus Pesanan" class="p-2 text-zinc-500 hover:text-red-400 hover:bg-red-950/60 rounded-lg transition cursor-pointer">
+                                        <i data-lucide="trash-2" class="w-4 h-4"></i>
                                     </button>
-                                </div>
-                            </td>
-                            <td class="py-3.5 px-4 text-right font-extrabold text-amber-400">
-                                ${formatRupiah(order.totalPrice)}
-                            </td>
-                            <td class="py-3.5 px-4 text-center">
-                                <button onclick="deleteSingleOrder('${order.docId}')" title="Hapus Pesanan" class="p-2 text-zinc-500 hover:text-red-400 hover:bg-red-950/60 rounded-lg transition cursor-pointer">
-                                    <i data-lucide="trash-2" class="w-4 h-4"></i>
-                                </button>
-                            </td>
-                        </tr>
-                    `;
-                    tbody.insertAdjacentHTML('beforeend', rowHTML);
-                });
+                                </td>
+                            </tr>
+                        `;
+                        tbody.insertAdjacentHTML('beforeend', rowHTML);
+                    });
+                }
             }
 
             if (window.lucide) lucide.createIcons();
