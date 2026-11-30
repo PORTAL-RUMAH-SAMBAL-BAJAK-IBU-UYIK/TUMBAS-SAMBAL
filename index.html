@@ -443,6 +443,10 @@
                         <p class="text-xs text-zinc-400 mt-0.5">Data pelanggan yang mengisi form otomatis masuk ke tabel ini</p>
                     </div>
                     <div class="flex items-center gap-2 w-full sm:w-auto">
+                        <button onclick="openWaImportModal()" class="flex-1 sm:flex-none justify-center px-3.5 py-2.5 sm:py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold rounded-xl transition flex items-center gap-1.5 cursor-pointer">
+                            <i data-lucide="message-square-plus" class="w-3.5 h-3.5"></i>
+                            <span>Rekap Laporan WA</span>
+                        </button>
                         <button onclick="sendRekapToEmail()" class="flex-1 sm:flex-none justify-center px-3.5 py-2.5 sm:py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold rounded-xl transition flex items-center gap-1.5 cursor-pointer">
                             <i data-lucide="mail" class="w-3.5 h-3.5"></i>
                             <span>Kirim Rekap ke Email</span>
@@ -554,6 +558,33 @@
                 </button>
             </div>
         </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- MODAL REKAP LAPORAN DARI WHATSAPP           -->
+    <!-- ========================================== -->
+    <div id="wa-import-modal" class="fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden flex items-center justify-center p-4">
+        <form onsubmit="submitWaImport(event)" class="bg-zinc-900 border-2 border-amber-500/40 rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 fade-in">
+            <div class="space-y-1">
+                <h3 class="text-base sm:text-lg font-extrabold text-amber-400 flex items-center gap-2">
+                    <i data-lucide="message-square-plus" class="w-5 h-5 text-sky-400"></i>
+                    <span>Rekap Otomatis Laporan WA</span>
+                </h3>
+                <p class="text-xs text-zinc-400">Tempelkan pesan laporan/pesanan dari WhatsApp di bawah ini agar langsung tercatat di tabel Daftar Nama Pemesan Masuk.</p>
+            </div>
+            <div>
+                <textarea id="wa-import-textarea" rows="6" required placeholder="Contoh:&#10;Nama Pemesan: Bu Rina&#10;No. HP/WA: 08123456789&#10;Metode Bayar: Transfer BRI&#10;• Sambal Bajak Baby Cumi x2 = Rp 86.000"
+                    class="w-full p-3 bg-zinc-950 border border-zinc-700 text-zinc-100 placeholder-zinc-500 rounded-xl text-xs focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none transition"></textarea>
+            </div>
+            <div class="flex items-center gap-2.5 pt-1">
+                <button type="button" onclick="closeWaImportModal()" class="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold rounded-xl text-xs transition cursor-pointer">
+                    Batal
+                </button>
+                <button type="submit" class="flex-1 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-extrabold rounded-xl text-xs transition cursor-pointer">
+                    Rekap ke Tabel
+                </button>
+            </div>
+        </form>
     </div>
 
     <!-- ========================================== -->
@@ -806,10 +837,11 @@
 
         async function initCloudSync() {
             loadLocalConfig();
+            applyOrders([]);
             renderActiveView();
 
             if (!hasConfiguredServer()) {
-                updateSyncStatusIndicator('error', 'Mode Lokal Aktif • Isi APPS_SCRIPT_URL untuk sinkronisasi online.');
+                updateSyncStatusIndicator('error', 'Mode Lokal Aktif • Data pemesan tersimpan & tampil otomatis di perangkat ini.');
             } else {
                 await refreshConfig();
             }
@@ -986,9 +1018,8 @@
 
         async function refreshOrders() {
             if (!isBakulAuthenticated || !bakulPassword || pendingWrites > 0) return false;
-            const hasServer = APPS_SCRIPT_URL && !APPS_SCRIPT_URL.startsWith('ISI_URL_WEB_APP_APPS_SCRIPT_ANDA_DI_SINI');
-            if (!hasServer) {
-                applyOrders(appState.orders || []);
+            if (!hasConfiguredServer()) {
+                applyOrders([]);
                 return true;
             }
             try {
@@ -1000,7 +1031,7 @@
                 applyOrders(r.orders || []);
                 return true;
             } catch (e) {
-                applyOrders(appState.orders || []);
+                applyOrders([]);
                 updateSyncStatusIndicator('error', 'Menyambungkan ulang daftar pesanan...');
                 return false;
             }
@@ -1030,6 +1061,139 @@
                 return false;
             } finally {
                 pendingWrites--;
+            }
+        }
+
+        function parseWhatsAppOrderText(rawText) {
+            if (!rawText || typeof rawText !== 'string') return [];
+            const clean = rawText.replace(/\*/g, '').replace(/_/g, '').trim();
+            if (!clean) return [];
+
+            // Match single customer receipt format:
+            // ID Pesanan: ORD-12345
+            // Nama Pemesan: ...
+            // No. HP/WA: ...
+            // Metode Bayar: ...
+            // Rincian Pesanan:
+            // • Sambal Bajak Baby Cumi x2 = Rp 86.000
+            const idMatch = clean.match(/ID Pesanan\s*:\s*([^\n]+)/i);
+            const nameMatch = clean.match(/Nama Pemesan\s*:\s*([^\n]+)/i);
+            const phoneMatch = clean.match(/No\.?\s*(?:HP\s*\/\s*WA|WA|Telp(?:\s*\/\s*WA)?)\s*:\s*([^\n]+)/i);
+            const payMatch = clean.match(/Metode Bayar\s*:\s*([^\n]+)/i);
+
+            const itemRegex = /[•\-]?\s*(Sambal Bajak\s+(?:Baby Cumi|Cumi|Tongkol|Daging|Ayam)|Baby Cumi|Cumi|Tongkol|Daging|Ayam)\s*(?:x|\()\s*(\d+)\s*\)?/gi;
+            const parsedItems = [];
+            let m;
+            while ((m = itemRegex.exec(clean)) !== null) {
+                const rawName = m[1].trim().toLowerCase();
+                const qty = parseInt(m[2], 10) || 0;
+                if (qty <= 0) continue;
+                let menuId = 'cumi';
+                if (rawName.includes('tongkol')) menuId = 'tongkol';
+                else if (rawName.includes('daging')) menuId = 'daging';
+                else if (rawName.includes('ayam')) menuId = 'ayam';
+                else menuId = 'cumi';
+
+                const menuObj = appState.menus.find(x => x.id === menuId) || DEFAULT_MENUS.find(x => x.id === menuId);
+                parsedItems.push({
+                    id: menuId,
+                    name: menuObj ? menuObj.name : m[1].trim(),
+                    price: menuObj ? menuObj.price : 35000,
+                    qty: qty,
+                    subtotal: qty * (menuObj ? menuObj.price : 35000)
+                });
+            }
+
+            if (nameMatch && parsedItems.length > 0) {
+                const totalQty = parsedItems.reduce((s, x) => s + x.qty, 0);
+                const totalPrice = parsedItems.reduce((s, x) => s + x.subtotal, 0);
+                return [{
+                    id: idMatch ? idMatch[1].trim() : ('WA-' + Date.now().toString().slice(-5)),
+                    timestamp: new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }),
+                    createdAtMs: Date.now(),
+                    customerName: nameMatch[1].trim(),
+                    customerPhone: phoneMatch ? phoneMatch[1].trim() : '-',
+                    paymentMethod: payMatch ? payMatch[1].trim() : 'Transfer BRI',
+                    items: parsedItems,
+                    totalQty,
+                    totalPrice,
+                    isPaid: false
+                }];
+            }
+
+            // Match rekap list format: 1. Nama (0812...) -> Pesanan: Cumi (2), Ayam (1) -> Total: 3 Botol - Rp ... [Transfer BRI]
+            const blockRegex = /\d+\.\s*([^(\n]+?)\s*\(([^)\n]+)\)\s*\n\s*Pesanan:\s*([^\n]+)\n\s*Total:\s*(\d+)\s*Botol\s*-\s*([^\[\n]+)(?:\[([^\]]+)\])?/gi;
+            const listOrders = [];
+            let b;
+            while ((b = blockRegex.exec(clean)) !== null) {
+                const cName = b[1].trim();
+                const cPhone = b[2].trim();
+                const pText = b[3].trim();
+                const metaText = (b[6] || '').trim();
+                const isPaid = /lunas/i.test(metaText);
+                const payMethod = /cash|tunai/i.test(metaText) ? 'Cash' : 'Transfer BRI';
+
+                const subItems = [];
+                pText.split(',').forEach(part => {
+                    const pm = part.trim().match(/^(.*?)\s*\((\d+)\)$/);
+                    if (!pm) return;
+                    const pName = pm[1].trim().toLowerCase();
+                    const pQty = parseInt(pm[2], 10) || 0;
+                    if (pQty <= 0) return;
+                    let mId = 'cumi';
+                    if (pName.includes('tongkol')) mId = 'tongkol';
+                    else if (pName.includes('daging')) mId = 'daging';
+                    else if (pName.includes('ayam')) mId = 'ayam';
+                    const mObj = appState.menus.find(x => x.id === mId) || DEFAULT_MENUS.find(x => x.id === mId);
+                    subItems.push({
+                        id: mId,
+                        name: mObj ? mObj.name : pm[1].trim(),
+                        price: mObj ? mObj.price : 35000,
+                        qty: pQty,
+                        subtotal: pQty * (mObj ? mObj.price : 35000)
+                    });
+                });
+
+                if (subItems.length > 0) {
+                    const tQty = subItems.reduce((s, x) => s + x.qty, 0);
+                    const tPrice = subItems.reduce((s, x) => s + x.subtotal, 0);
+                    listOrders.push({
+                        id: 'WA-' + (Date.now().toString().slice(-4)) + '-' + (listOrders.length + 1),
+                        timestamp: new Date().toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }),
+                        createdAtMs: Date.now(),
+                        customerName: cName,
+                        customerPhone: cPhone,
+                        paymentMethod: payMethod,
+                        items: subItems,
+                        totalQty: tQty,
+                        totalPrice: tPrice,
+                        isPaid
+                    });
+                }
+            }
+            return listOrders;
+        }
+
+        function recordOrderIntoBakul(orderObj) {
+            if (!orderObj || !orderObj.customerName) return;
+            try {
+                const existing = getLocalOrders();
+                if (!existing.some(o => String(o.id) === String(orderObj.id))) {
+                    existing.unshift(orderObj);
+                    localStorage.setItem('uyik_local_orders', JSON.stringify(existing));
+                }
+            } catch (_) {}
+            if (!appState.orders.some(o => String(o.id) === String(orderObj.id))) {
+                appState.orders.unshift({ ...orderObj, docId: orderObj.id });
+            }
+            lastOrdersJson = '';
+            applyOrders(appState.orders);
+        }
+
+        function handleWaReceiptClick(orderObj) {
+            if (orderObj) {
+                recordOrderIntoBakul(orderObj);
+                showToast(`Laporan WA ${orderObj.customerName} langsung terekap di Portal Bakul!`, 'success');
             }
         }
 
@@ -1474,7 +1638,9 @@
                     showToast('Pesanan berhasil dikirim & masuk ke laporan Portal Bakul!', 'success');
                 } else {
                     saveLocalOrderFallback(newOrder);
-                    showToast('Pesanan dicatat! (Mode lokal — isi APPS_SCRIPT_URL untuk sinkronisasi cloud)', 'info');
+                    lastOrdersJson = '';
+                    applyOrders([]);
+                    showToast('Pesanan berhasil dicatat & otomatis masuk ke tabel Portal Bakul!', 'success');
                 }
 
                 showSuccessReceipt(finalOrder);
@@ -1486,7 +1652,9 @@
             } catch (error) {
                 console.error("Gagal mengirim pesanan ke server, menyimpan cadangan lokal:", error);
                 saveLocalOrderFallback(newOrder);
-                showToast('Server sedang tidak terjangkau — struk tetap dibuat & pesanan disimpan sementara.', 'info');
+                lastOrdersJson = '';
+                applyOrders([]);
+                showToast('Server sedang tidak terjangkau — struk tetap dibuat & pesanan masuk ke tabel sementara.', 'info');
                 showSuccessReceipt(newOrder);
                 document.getElementById('order-form').reset();
                 currentCart = { cumi: 0, tongkol: 0, daging: 0, ayam: 0 };
@@ -1541,9 +1709,11 @@
                 waMessage += `_Saya akan segera mengirimkan bukti transfer ke rekening BRI 024201135198500._`;
             }
 
+            recordOrderIntoBakul(order);
             const waBtn = document.getElementById('btn-send-wa-receipt');
             if (waBtn) {
                 waBtn.href = `https://wa.me/6281250077740?text=${encodeURIComponent(waMessage)}`;
+                waBtn.onclick = () => handleWaReceiptClick(order);
             }
 
             document.getElementById('success-modal').classList.remove('hidden');
@@ -1658,11 +1828,13 @@
                 } else {
                     if (emptyState) emptyState.classList.add('hidden');
                     appState.orders.forEach((order, index) => {
-                        const itemsBadges = order.items.map(i =>
-                            `<span class="inline-block bg-zinc-950 border border-amber-500/30 text-zinc-200 text-xs font-semibold px-2 py-0.5 rounded-md mr-1 mb-1">
-                                ${i.name.replace('Sambal Bajak ', '')}: <strong class="text-amber-400">${i.qty}</strong>
-                            </span>`
-                        ).join('');
+                        const itemsBadges = (order.items || []).map(i => {
+                            const menuRef = appState.menus.find(m => m.id === i.id);
+                            const labelName = (i.name || (menuRef ? menuRef.name : i.id) || 'Varian').replace('Sambal Bajak ', '');
+                            return `<span class="inline-block bg-zinc-950 border border-amber-500/30 text-zinc-200 text-xs font-semibold px-2 py-0.5 rounded-md mr-1 mb-1">
+                                ${labelName}: <strong class="text-amber-400">${i.qty}</strong>
+                            </span>`;
+                        }).join('');
 
                         const paymentBadge = order.paymentMethod !== 'Cash'
                             ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-red-950 text-amber-300 border border-amber-500/30"><i data-lucide="landmark" class="w-3 h-3"></i> ${order.paymentMethod}</span>`
@@ -1819,6 +1991,9 @@
                     const r = await gasPost({ action: 'reset', password: bakulPassword });
                     if (!r.ok) throw new Error(r.error || 'gagal');
                 }
+                appState.orders = [];
+                lastOrdersJson = '';
+                renderActiveView();
                 closeResetModal();
                 showToast('Semua daftar pemesan telah dibersihkan.', 'success');
             } catch (e) {
@@ -1849,7 +2024,11 @@
             text += `================================\n\n`;
 
             appState.orders.forEach((o, idx) => {
-                const itemsStr = o.items.map(i => `${i.name.replace('Sambal Bajak ', '')} (${i.qty})`).join(', ');
+                const itemsStr = (o.items || []).map(i => {
+                    const menuRef = appState.menus.find(m => m.id === i.id);
+                    const labelName = (i.name || (menuRef ? menuRef.name : i.id) || 'Varian').replace('Sambal Bajak ', '');
+                    return `${labelName} (${i.qty})`;
+                }).join(', ');
                 text += `${idx + 1}. *${o.customerName}* (${o.customerPhone})\n`;
                 text += `   Pesanan: ${itemsStr}\n`;
                 text += `   Total: ${o.totalQty} Botol - ${formatRupiah(o.totalPrice)} [${o.paymentMethod}${o.isPaid ? ' - LUNAS' : ''}]\n\n`;
@@ -1928,7 +2107,38 @@
             }, 3000);
         }
 
+        function openWaImportModal() {
+            const modal = document.getElementById('wa-import-modal');
+            const ta = document.getElementById('wa-import-textarea');
+            if (ta) ta.value = '';
+            if (modal) modal.classList.remove('hidden');
+            if (window.lucide) lucide.createIcons();
+            setTimeout(() => ta && ta.focus(), 100);
+        }
+
+        function closeWaImportModal() {
+            const modal = document.getElementById('wa-import-modal');
+            if (modal) modal.classList.add('hidden');
+        }
+
+        function submitWaImport(event) {
+            event.preventDefault();
+            const ta = document.getElementById('wa-import-textarea');
+            const raw = ta ? ta.value : '';
+            const parsed = parseWhatsAppOrderText(raw);
+            if (!parsed.length) {
+                showToast('Format laporan WA belum terbaca. Sertakan Nama Pemesan dan rincian sambal (mis. Cumi x2).', 'error');
+                return;
+            }
+            parsed.forEach(o => recordOrderIntoBakul(o));
+            closeWaImportModal();
+            showToast(`${parsed.length} data laporan WA berhasil terekap otomatis di Daftar Nama Pemesan Masuk!`, 'success');
+        }
+
         window.switchTab = switchTab;
+        window.openWaImportModal = openWaImportModal;
+        window.closeWaImportModal = closeWaImportModal;
+        window.submitWaImport = submitWaImport;
         window.openBakulLoginModal = openBakulLoginModal;
         window.closeBakulLoginModal = closeBakulLoginModal;
         window.togglePasswordVisibility = togglePasswordVisibility;
